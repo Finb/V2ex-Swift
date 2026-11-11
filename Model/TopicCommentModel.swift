@@ -116,14 +116,11 @@ class TopicCommentModel: NSObject,BaseHtmlModelProtocol {
             self.number = number
         }
         
-        if let favorite = rootNode.xPath("table/tr/td[3]/span[2]").first?.content {
-            let array = favorite.components(separatedBy: " ")
-            if array.count == 2 {
-                if let i = Int(array[1]){
-                    self.favorites = i
-                }
-            }
-        }
+        // The count is the text in the header span containing the like icon.
+        // This avoids relying on the span's sibling position or class order.
+        let favoriteText = rootNode.xPath("\(headerSpans)[.//img]").first?.content ?? ""
+        let favoriteDigits = favoriteText.filter { $0.isNumber }
+        self.favorites = Int(favoriteDigits) ?? 0
         
         //构造评论内容
         let commentAttributedString:NSMutableAttributedString = NSMutableAttributedString(string: "")
