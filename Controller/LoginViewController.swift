@@ -430,6 +430,8 @@ extension LoginViewController {
     }
     
     @objc func codeProblemClick(){
-        UIAlertView(title: "验证码不显示？", message: "如果验证码输错次数过多，V2EX将暂时禁止你的登录。", delegate: nil, cancelButtonTitle: "知道了").show()
+        let alertController = UIAlertController(title: "验证码不显示？", message: "如果验证码输错次数过多，V2EX将暂时禁止你的登录。", preferredStyle: .alert)
+        alertController.addAction(UIAlertAction(title: "知道了", style: .cancel, handler: nil))
+        self.present(alertController, animated: true, completion: nil)
     }
 }

@@ -9,7 +9,7 @@
 import UIKit
 
 /// 多账户管理
-class AccountsManagerViewController: UIViewController,UITableViewDataSource,UITableViewDelegate,UIAlertViewDelegate {
+class AccountsManagerViewController: UIViewController,UITableViewDataSource,UITableViewDelegate {
     fileprivate var users:[LocalSecurityAccountModel] = []
     fileprivate lazy var tableView: UITableView = {
         let tableView = UITableView()
@@ -54,8 +54,9 @@ class AccountsManagerViewController: UIViewController,UITableViewDataSource,UITa
     }
 
     @objc func warningClick(){
-        let alertView = UIAlertView(title: "临时隐私声明", message: "当你登录时，软件会自动将你的用户名保存于系统的Keychain中（非常安全）。如果你不希望软件保存你的用户名，可以左滑账号并点击删除。\n后续会完善隐私声明页面，并添加 关闭保存用户名 的选项。", delegate: nil, cancelButtonTitle: "我知道了")
-        alertView.show()
+        let alertController = UIAlertController(title: "临时隐私声明", message: "当你登录时，软件会自动将你的用户名保存于系统的Keychain中（非常安全）。如果你不希望软件保存你的用户名，可以左滑账号并点击删除。\n后续会完善隐私声明页面，并添加 关闭保存用户名 的选项。", preferredStyle: .alert)
+        alertController.addAction(UIAlertAction(title: "我知道了", style: .cancel, handler: nil))
+        self.present(alertController, animated: true, completion: nil)
     }
 
     func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
@@ -112,17 +113,13 @@ class AccountsManagerViewController: UIViewController,UITableViewDataSource,UITa
 
         let totalNumOfRows = self.tableView(tableView, numberOfRowsInSection: 0)
         if indexPath.row == totalNumOfRows - 1{ //最后一行，也就是退出登录按钮那行
-            let alertView = UIAlertView(title: "确定注销当前账号吗？", message: "注销只会退出登录，并不会删除保存在Keychain中的账户名与密码。如需删除，请左滑需要删除的账号，然后点击删除按钮", delegate: self, cancelButtonTitle: "取消", otherButtonTitles: "注销")
-            alertView.tag = 100000
-            alertView.show()
+            let alertController = UIAlertController(title: "确定注销当前账号吗？", message: "注销只会退出登录，并不会删除保存在Keychain中的账户名与密码。如需删除，请左滑需要删除的账号，然后点击删除按钮", preferredStyle: .alert)
+            alertController.addAction(UIAlertAction(title: "取消", style: .cancel, handler: nil))
+            alertController.addAction(UIAlertAction(title: "注销", style: .default, handler: { [weak self] _ in
+                V2User.sharedInstance.loginOut()
+                self?.navigationController?.popToRootViewController(animated: true)
+            }))
+            self.present(alertController, animated: true, completion: nil)
         }
-    }
-    func alertView(_ alertView: UIAlertView, clickedButtonAt buttonIndex: Int){
-        //注销登录的alertView
-        if buttonIndex == 1 {
-            V2User.sharedInstance.loginOut()
-            self.navigationController?.popToRootViewController(animated: true)
-        }
-        
     }
 }
