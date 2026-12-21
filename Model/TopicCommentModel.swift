@@ -131,69 +131,193 @@ class TopicCommentModel: NSObject,BaseHtmlModelProtocol {
         
         self.textAttributedString = commentAttributedString
     }
+    private static let commentBlockTags: Set<String> = [
+        "p", "div", "blockquote", "li", "ul", "ol", "dl", "dt", "dd",
+        "h1", "h2", "h3", "h4", "h5", "h6",
+        "section", "article", "aside", "header", "footer", "figure", "figcaption",
+        "table", "thead", "tbody", "tfoot", "tr", "td", "th"
+    ]
+    private static let commentPreformattedTags: Set<String> = ["pre", "code", "kbd", "samp", "tt"]
+    private static let commentIgnoredTags: Set<String> = [
+        "script", "style", "head", "title", "noscript", "template", "svg",
+        "button", "input", "select", "textarea"
+    ]
+
     func preformAttributedString(_ commentAttributedString:NSMutableAttributedString,nodes:[JiNode]) {
-        for element in nodes {
-            
-            let urlHandler: (_ attributedString:NSMutableAttributedString, _ url:String, _ url:String)->() = {attributedString,title,url in
-                let attr = NSMutableAttributedString(string: title ,attributes: [NSAttributedString.Key.font:v2ScaleFont(14)])
-                attr.yy_setTextHighlight(NSMakeRange(0, title.Lenght),
-                                         color: V2EXColor.colors.v2_LinkColor,
-                                         backgroundColor: UIColor(white: 0.95, alpha: 1),
-                                         userInfo: ["url":url],
-                                         tapAction: { (view, text, range, rect) -> Void in
-                                            if let highlight = text.yy_attribute(YYTextHighlightAttributeName, at: UInt(range.location)) ,let url = (highlight as AnyObject).userInfo["url"] as? String  {
-                                                AnalyzeURLHelper.Analyze(url)
-                                            }
-                                            
-                }, longPressAction: nil)
-                commentAttributedString.append(attr)
+        let attributes: [NSAttributedString.Key: Any] = [
+            NSAttributedString.Key.font: v2ScaleFont(14),
+            NSAttributedString.Key.foregroundColor: V2EXColor.colors.v2_TopicListTitleColor
+        ]
+        self.appendCommentNodes(nodes,
+                                to: commentAttributedString,
+                                attributes: attributes,
+                                preformatted: false,
+                                isBlockContext: true)
+        self.trimTrailingWhitespace(commentAttributedString)
+        if commentAttributedString.length > 0 {
+            commentAttributedString.yy_lineSpacing = 5
+        }
+    }
+
+    private func appendCommentNodes(_ nodes: [JiNode],
+                                    to result: NSMutableAttributedString,
+                                    attributes: [NSAttributedString.Key: Any],
+                                    preformatted: Bool,
+                                    isBlockContext: Bool) {
+        for node in nodes {
+            self.appendCommentNode(node,
+                                   to: result,
+                                   attributes: attributes,
+                                   preformatted: preformatted,
+                                   isBlockContext: isBlockContext)
+        }
+    }
+
+    private func appendCommentNode(_ node: JiNode,
+                                   to result: NSMutableAttributedString,
+                                   attributes: [NSAttributedString.Key: Any],
+                                   preformatted: Bool,
+                                   isBlockContext: Bool) {
+        let name = node.name?.lowercased() ?? ""
+        switch name {
+        case "text":
+            guard let content = node.content, !content.isEmpty else {
+                return
             }
-            
-            if element.name == "text" , let content = element.content{//普通文本
-                commentAttributedString.append(NSMutableAttributedString(string: content,attributes: [NSAttributedString.Key.font:v2ScaleFont(14) , NSAttributedString.Key.foregroundColor:V2EXColor.colors.v2_TopicListTitleColor]))
-                commentAttributedString.yy_lineSpacing = 5
-            }
-                
-                
-            else if element.name == "img" ,var imageURL = element["src"]  {//图片
-                // 协议相对地址(如 //i.v2ex.co/xxx.png)补全为 https,否则 URL(string:) 返回 nil 导致图片无法加载
-                if imageURL.hasPrefix("//") {
-                    imageURL = "https:" + imageURL
+            if !preformatted, content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                if result.length == 0 {
+                    return
                 }
-                let image = V2CommentAttachmentImage()
-                image.imageURL = imageURL
-                let imageAttributedString = NSMutableAttributedString.yy_attachmentString(withContent: image, contentMode: .scaleAspectFit , attachmentSize: CGSize(width: 80,height: 80), alignTo: v2ScaleFont(14), alignment: .bottom)
-                
-                commentAttributedString.append(imageAttributedString)
-                
-                image.index = self.images.count
-                self.images.add(imageURL)
-            }
-                
-                
-            else if element.name == "a" ,let content = element.content,let url = element["href"]{//超链接
-                //递归处理所有子节点,主要是处理下 a标签下包含的img标签
-                let subNodes = element.xPath("./node()")
-                if subNodes.first?.name != "text" && subNodes.count > 0 {
-                    self.preformAttributedString(commentAttributedString, nodes: subNodes)
-                }
-                if content.Lenght > 0 {
-                    urlHandler(commentAttributedString,content,url)
+                if content.contains("\n") {
+                    if isBlockContext {
+                        return
+                    }
+                    // 内联元素之间的换行空白在 HTML 中等价于一个空格
+                    result.append(NSAttributedString(string: " ", attributes: attributes))
+                    return
                 }
             }
-                
-            else if element.name == "br" {
-                commentAttributedString.yy_appendString("\n")
+            result.append(NSAttributedString(string: content, attributes: attributes))
+        case "br":
+            result.append(NSAttributedString(string: "\n", attributes: attributes))
+        case "img":
+            self.appendCommentImage(node, to: result)
+        case "a":
+            self.appendCommentAnchor(node,
+                                     to: result,
+                                     attributes: attributes,
+                                     preformatted: preformatted)
+        case "iframe":
+            if let src = node["src"], !src.isEmpty {
+                self.appendCommentLinkText(src, url: src, to: result, attributes: attributes)
             }
-                
-            else if element.children.first?.name == "iframe", let src = element.children.first?["src"] , src.Lenght > 0 {
-                // youtube 视频
-                urlHandler(commentAttributedString,src,src)
+        case "hr":
+            self.breakLineIfNeeded(result, attributes: attributes)
+        default:
+            if TopicCommentModel.commentIgnoredTags.contains(name) {
+                return
             }
-            else if let content = element.content{//其他
-                
-                commentAttributedString.append(NSMutableAttributedString(string: content,attributes: [NSAttributedString.Key.foregroundColor:V2EXColor.colors.v2_TopicListTitleColor]))
+            let isBlock = TopicCommentModel.commentBlockTags.contains(name)
+            let childrenPreformatted = preformatted || TopicCommentModel.commentPreformattedTags.contains(name)
+            if isBlock {
+                self.breakLineIfNeeded(result, attributes: attributes)
             }
+            self.appendCommentNodes(node.xPath("./node()"),
+                                    to: result,
+                                    attributes: attributes,
+                                    preformatted: childrenPreformatted,
+                                    isBlockContext: isBlock && !childrenPreformatted)
+            if isBlock {
+                self.breakLineIfNeeded(result, attributes: attributes)
+            }
+        }
+    }
+
+    private func appendCommentImage(_ node: JiNode, to result: NSMutableAttributedString) {
+        guard var imageURL = node["src"], !imageURL.isEmpty else {
+            return
+        }
+        // 协议相对地址(如 //i.v2ex.co/xxx.png)补全为 https,否则 URL(string:) 返回 nil 导致图片无法加载
+        if imageURL.hasPrefix("//") {
+            imageURL = "https:" + imageURL
+        }
+        let image = V2CommentAttachmentImage()
+        image.imageURL = imageURL
+        let imageAttributedString = NSMutableAttributedString.yy_attachmentString(withContent: image,
+                                                                                 contentMode: .scaleAspectFit,
+                                                                                 attachmentSize: CGSize(width: 80, height: 80),
+                                                                                 alignTo: v2ScaleFont(14),
+                                                                                 alignment: .bottom)
+        result.append(imageAttributedString)
+        image.index = self.images.count
+        self.images.add(imageURL)
+    }
+
+    private func appendCommentAnchor(_ node: JiNode,
+                                     to result: NSMutableAttributedString,
+                                     attributes: [NSAttributedString.Key: Any],
+                                     preformatted: Bool) {
+        let start = result.length
+        self.appendCommentNodes(node.xPath("./node()"),
+                                to: result,
+                                attributes: attributes,
+                                preformatted: preformatted,
+                                isBlockContext: false)
+        guard let url = node["href"], !url.isEmpty, result.length > start else {
+            return
+        }
+
+        // 纯图片链接不加高亮，避免给附件图绘制背景
+        let addedText = (result.string as NSString).substring(with: NSRange(location: start, length: result.length - start))
+        let visibleText = addedText
+            .replacingOccurrences(of: "\u{FFFC}", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !visibleText.isEmpty else {
+            return
+        }
+
+        self.applyCommentLink(NSRange(location: start, length: result.length - start), url: url, to: result)
+    }
+
+    private func appendCommentLinkText(_ text: String,
+                                       url: String,
+                                       to result: NSMutableAttributedString,
+                                       attributes: [NSAttributedString.Key: Any]) {
+        let start = result.length
+        result.append(NSAttributedString(string: text, attributes: attributes))
+        guard result.length > start else {
+            return
+        }
+        self.applyCommentLink(NSRange(location: start, length: result.length - start), url: url, to: result)
+    }
+
+    private func applyCommentLink(_ range: NSRange, url: String, to result: NSMutableAttributedString) {
+        result.yy_setTextHighlight(range,
+                                   color: V2EXColor.colors.v2_LinkColor,
+                                   backgroundColor: UIColor(white: 0.95, alpha: 1),
+                                   userInfo: ["url": url],
+                                   tapAction: { (view, text, range, rect) -> Void in
+            if let highlight = text.yy_attribute(YYTextHighlightAttributeName, at: UInt(range.location)),
+               let url = (highlight as AnyObject).userInfo["url"] as? String {
+                AnalyzeURLHelper.Analyze(url)
+            }
+        }, longPressAction: nil)
+    }
+
+    private func breakLineIfNeeded(_ result: NSMutableAttributedString,
+                                   attributes: [NSAttributedString.Key: Any]) {
+        // 块级元素之间的空白文本没有显示意义，避免产生带空格的多余空行
+        while let last = result.string.last, last == " " || last == "\t" {
+            result.deleteCharacters(in: NSRange(location: result.length - 1, length: 1))
+        }
+        if result.length > 0, !result.string.hasSuffix("\n") {
+            result.append(NSAttributedString(string: "\n", attributes: attributes))
+        }
+    }
+
+    private func trimTrailingWhitespace(_ result: NSMutableAttributedString) {
+        while let last = result.string.last, last == "\n" || last == " " || last == "\t" {
+            result.deleteCharacters(in: NSRange(location: result.length - 1, length: 1))
         }
     }
 }
