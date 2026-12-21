@@ -27,16 +27,6 @@ class TopicListModel:NSObject, HtmlModelArrayProtocol {
             
             //更新通知数量
             V2User.sharedInstance.getNotificationsCount(ji.rootNode!)
-            
-            DispatchQueue.global().async {
-                //领取每日奖励
-                if let aRootNode = ji.xPath("//body/div[@id='Wrapper']/div[@class='content']/div[@class='box']/div[@class='inner']/a[@href='/mission/daily']")?.first {
-                    if aRootNode.content == "领取今日的登录奖励" {
-                        print("有登录奖励可领取")
-                        UserModel.dailyRedeem()
-                    }
-                }
-            }
         }
         return resultArray
     }

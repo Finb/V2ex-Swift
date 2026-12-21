@@ -134,6 +134,7 @@ class HomeViewController: UIViewController {
                 //重置page
                 self.currentPage = 0
                 self.tableView.mj_header.endRefreshing()
+                UserModel.dailyRedeem()
                 
             }, onError: { (error) in
                 if let err = error as? ApiError {
@@ -184,6 +185,7 @@ class HomeViewController: UIViewController {
     
     static var lastLeaveTime = Date()
     @objc func applicationWillEnterForeground(){
+        UserModel.dailyRedeem()
         //计算上次离开的时间与当前时间差
         //如果超过2分钟，则自动刷新本页面。
         let interval = -1 * HomeViewController.lastLeaveTime.timeIntervalSinceNow

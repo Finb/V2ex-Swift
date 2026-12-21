@@ -57,6 +57,7 @@ class TwoFAViewController: UIViewController ,UITextFieldDelegate{
             UserModel.twoFALogin(code: code , completionHandler: { (success) in
                 if success {
                     V2EndLoading()
+                    UserModel.dailyRedeem()
                     self.dismiss(animated: true, completion: nil)
                 }
                 else{

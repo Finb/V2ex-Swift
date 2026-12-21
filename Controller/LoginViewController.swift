@@ -178,6 +178,11 @@ class LoginViewController: UIViewController {
         }
         
         V2BeginLoadingWithStatus("正在登录")
+        guard let signinURL = signinURL else {
+            V2Error("验证码已失效，请重试")
+            self.refreshCode()
+            return
+        }
         if let onceStr = onceStr , let usernameStr = usernameStr, let passwordStr = passwordStr, let codeStr = codeStr {
             UserModel.Login(userName,
                             password: password,
@@ -185,13 +190,16 @@ class LoginViewController: UIViewController {
                             usernameFieldName: usernameStr,
                             passwordFieldName: passwordStr ,
                             codeFieldName:codeStr,
-                            code:code){
+                            code:code,
+                            signinURL: signinURL,
+                            next: nextStr){
                 (response:V2ValueResponse<String> , is2FALoggedIn:Bool) -> Void in
                 if response.success {
                     V2Success("登录成功")
                     let username = response.value!
                     //保存下用户名
                     V2EXSettings.sharedInstance[kUserName] = username
+                    V2User.sharedInstance.username = username
                     
                     //将用户名密码保存进keychain （安全保存)
                     V2UsersKeychain.sharedInstance.addUser(username, password: password)
@@ -203,6 +211,9 @@ class LoginViewController: UIViewController {
                     
                     //获取用户信息
                     UserModel.getUserInfoByUsername(username,completionHandler: nil)
+                    if !is2FALoggedIn {
+                        UserModel.dailyRedeem()
+                    }
                     self.dismiss(animated: true){
                         if is2FALoggedIn {
                             let twoFaViewController = TwoFAViewController()
@@ -227,12 +238,15 @@ class LoginViewController: UIViewController {
     var usernameStr:String?
     var passwordStr:String?
     var codeStr:String?
+    var signinURL: URL?
+    var nextStr: String = "/"
     @objc func refreshCode(){
-        
+        self.signinURL = nil
+        self.onceStr = nil
         AF.request(V2EXURL+"signin", headers: HTTPHeaders(MOBILE_CLIENT_HEADERS)).responseJiHtml{
             (response) -> Void in
             
-            if let jiHtml = response.value{
+            if let jiHtml = response.value, let finalURL = response.response?.url {
                 //获取帖子内容
                 //取出 once 登录时要用
                 
@@ -240,18 +254,34 @@ class LoginViewController: UIViewController {
                 self.usernameStr = jiHtml.xPath("//*[@id='Wrapper']/div/div[1]/div[2]/form/table/tr[1]/td[2]/input[@class='sl']")?.first?["name"]
                 self.passwordStr = jiHtml.xPath("//*[@id='Wrapper']/div/div[1]/div[2]/form/table/tr[2]/td[2]/input[@class='sl']")?.first?["name"]
                 self.codeStr = jiHtml.xPath("//*[@id='Wrapper']/div/div[1]/div[2]/form/table/tr[4]/td[2]/input[@class='sl']")?.first?["name"]
-                
+                self.nextStr = jiHtml.xPath("//*[@name='next'][1]")?.first?["value"] ?? "/"
                 
                 if let once = jiHtml.xPath("//*[@name='once'][1]")?.first?["value"]{
-                    let codeUrl = "\(V2EXURL)_captcha?once=\(once)"
-                    self.onceStr = once
-                    AF.request(codeUrl).responseData(completionHandler: { (dataResp) in
-                        self.codeImageView.image = UIImage(data: dataResp.data!)
-                    })
+                    var components = URLComponents(url: finalURL, resolvingAgainstBaseURL: false)
+                    components?.path = "/_captcha"
+                    components?.query = "once=\(once)"
+                    components?.fragment = nil
+                    if let codeUrl = components?.url {
+                        var headers = MOBILE_CLIENT_HEADERS
+                        headers["Referer"] = finalURL.absoluteString
+                        self.signinURL = finalURL
+                        self.onceStr = once
+                        AF.request(codeUrl, headers: HTTPHeaders(headers)).responseData(completionHandler: { (dataResp) in
+                            if let data = dataResp.data, let image = UIImage(data: data) {
+                                self.codeImageView.image = image
+                            }
+                        })
+                    }
+                    else{
+                        SVProgressHUD.showError(withStatus: "刷新验证码失败")
+                    }
                 }
                 else{
                     SVProgressHUD.showError(withStatus: "刷新验证码失败")
                 }
+            }
+            else{
+                SVProgressHUD.showError(withStatus: "刷新验证码失败")
             }
 
         }

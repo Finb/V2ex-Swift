@@ -129,19 +129,36 @@ class V2User: NSObject {
     }
 
     /**
+     获取当前会话的 once
+     */
+    func getOnce(completionHandler: @escaping (V2Response) -> Void) {
+        AF.request(V2EXURL + "poll_once", headers: HTTPHeaders(MOBILE_CLIENT_HEADERS))
+            .responseString(encoding: nil) { (response) -> Void in
+                if response.error == nil,
+                   let once = response.value?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   once.range(of: "^\\d+$", options: .regularExpression) != nil {
+                    self.once = once
+                    completionHandler(V2Response(success: true))
+                    return
+                }
+                completionHandler(V2Response(success: false))
+            }
+    }
+
+    /**
      获取once
 
      - parameter url:               有once存在的url
      */
-    func getOnce(_ url:String = V2EXURL+"signin" , completionHandler: @escaping (V2Response) -> Void) {
+    func getOnce(_ url: String, completionHandler: @escaping (V2Response) -> Void) {
         AF.request(url, headers: HTTPHeaders(MOBILE_CLIENT_HEADERS)).responseJiHtml {
             (response) -> Void in
-            if let jiHtml = response.value{
-                if let once = jiHtml.xPath("//*[@name='once'][1]")?.first?["value"]{
-                    self.once = once
-                    completionHandler(V2Response(success: true))
-                    return;
-                }
+            if response.error == nil,
+               let once = response.value?.xPath("//*[@name='once'][1]")?.first?["value"],
+               !once.isEmpty {
+                self.once = once
+                completionHandler(V2Response(success: true))
+                return
             }
             completionHandler(V2Response(success: false))
         }

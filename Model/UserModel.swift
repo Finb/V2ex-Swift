@@ -27,6 +27,8 @@ class UserModel: BaseJsonModel {
     var avatar_normal:String?
     var avatar_large:String?
     var created:String?
+
+    fileprivate static var dailyRedeemInProgress = false
     
     override func mapping(map: Map) {
         status <- map["status"]
@@ -60,41 +62,49 @@ extension UserModel{
     class func Login(_ username:String,password:String ,once:String,
                      usernameFieldName:String ,passwordFieldName:String,
                      codeFieldName:String, code:String,
+                     signinURL: URL, next: String = "/",
                      completionHandler: @escaping (V2ValueResponse<String>, Bool) -> Void){
-        let prames = [
+        let prames: [String: Any] = [
             "once":once,
-            "next":"/",
+            "next":next,
             passwordFieldName:password,
             usernameFieldName:username,
             codeFieldName: code
         ]
         
+        var postComponents = URLComponents(url: signinURL, resolvingAgainstBaseURL: false)
+        postComponents?.queryItems = nil
+        postComponents?.fragment = nil
+        let postURL = postComponents?.url ?? signinURL
+        
         var dict = MOBILE_CLIENT_HEADERS
-        //为安全，此处使用https
-        dict["Referer"] = "https://v2ex.com/signin"
+        dict["Referer"] = signinURL.absoluteString
         //登录
-        AF.request(V2EXURL+"signin",method:.post, parameters: prames, headers: HTTPHeaders(dict)).responseJiHtml{
+        AF.request(postURL,method:.post, parameters: prames, headers: HTTPHeaders(dict)).responseJiHtml{
             (response) -> Void in
+            let finalURL = response.response?.url
+            let is2FA = finalURL?.path.contains("2fa") == true
             if let jiHtml = response.value{
                 //判断有没有用户头像，如果有，则证明登录成功了
-                if let avatarImg = jiHtml.xPath("//*[@class='avatar mobile']")?.first {
-                    if let altUsername = avatarImg.attributes["alt"]{
-                        //用户开启了两步验证
-                        if let url = response.response?.url?.absoluteString, url.contains("2fa") {
-                            completionHandler(V2ValueResponse(value: altUsername, success: true),true)
-                        }
-                            //登陆完成
-                        else{
-                            completionHandler(V2ValueResponse(value: altUsername, success: true),false)
-                        }
-                        return;
-                    }
+                let avatarImg = jiHtml.xPath("//*[@class='avatar mobile']")?.first ?? jiHtml.xPath("//*[@id='Rightbar']//img[contains(@class,'avatar')]")?.first
+                if let avatarImg = avatarImg, let altUsername = avatarImg.attributes["alt"]{
+                    completionHandler(V2ValueResponse(value: altUsername, success: true),is2FA)
+                    return;
                 }
-                else if let errMessage = jiHtml.xPath("//*[contains(@class, 'problem')]/ul/li")?.first?.value , errMessage.count > 0 {
+                if let errMessage = jiHtml.xPath("//*[contains(@class, 'problem')]/ul/li")?.first?.value , errMessage.count > 0 {
                     completionHandler(V2ValueResponse(success: false,message: errMessage),false)
                     return
                 }
                 
+                //edge 登录成功进入 2FA 页时可能没有头像节点
+                if is2FA {
+                    completionHandler(V2ValueResponse(value: username, success: true),true)
+                    return
+                }
+            }
+            else if is2FA {
+                completionHandler(V2ValueResponse(value: username, success: true),true)
+                return
             }
             completionHandler(V2ValueResponse(success: false,message: "登录失败"),false)
         }
@@ -103,28 +113,27 @@ extension UserModel{
     class func twoFALogin(code:String,
                           completionHandler: @escaping (Bool) -> Void) {
         V2User.sharedInstance.getOnce { (response) in
-            if(response.success){
-                let prames = [
-                    "code":code,
-                    "once":V2User.sharedInstance.once!
-                    ] as [String:Any]
-                let url = V2EXURL + "2fa"
-                AF.request(url, method: .post, parameters: prames, headers: HTTPHeaders(MOBILE_CLIENT_HEADERS)).responseJiHtml { (response) -> Void in
-                    if response.error == nil {
-                        if let url = response.response?.url?.absoluteString, url.contains("2fa") {
-                            completionHandler(false);
-                        }
-                        else{
-                            completionHandler(true);
-                        }
-                    }
-                    else{
+            guard response.success, let once = V2User.sharedInstance.once else {
+                completionHandler(false)
+                return
+            }
+            let prames = [
+                "code":code,
+                "once":once
+                ] as [String:Any]
+            let url = V2EXURL + "2fa"
+            AF.request(url, method: .post, parameters: prames, headers: HTTPHeaders(MOBILE_CLIENT_HEADERS)).responseJiHtml { (response) -> Void in
+                if response.error == nil {
+                    if let url = response.response?.url?.absoluteString, url.contains("2fa") {
                         completionHandler(false);
                     }
+                    else{
+                        completionHandler(true);
+                    }
                 }
-            }
-            else{
-                completionHandler(false);
+                else{
+                    completionHandler(false);
+                }
             }
         }
     }
@@ -148,24 +157,90 @@ extension UserModel{
     
     
     class func dailyRedeem() {
-        V2User.sharedInstance.getOnce { (response) -> Void in
-            if response.success {
-                AF.request(V2EXURL + "mission/daily/redeem?once=" + V2User.sharedInstance.once!, headers: HTTPHeaders(MOBILE_CLIENT_HEADERS)).responseJiHtml{ (response) in
-                    if let jiHtml = response.value{
-                        if let aRootNode = jiHtml.xPath("//*[@id='Wrapper']/div/div/div[@class='message']")?.last {
-                            if aRootNode.content?.trimmingCharacters(in: .whitespaces) == "已成功领取每日登录奖励" {
-                                print("每日登录奖励 领取成功")
-                                dispatch_sync_safely_main_queue({ () -> () in
-                                    V2Inform("已成功领取每日登录奖励")
-                                })
-                            }
-                        }
-                        
-                    }
+        dispatch_sync_safely_main_queue {
+            guard V2User.sharedInstance.isLogin, !dailyRedeemInProgress else {
+                return
+            }
+            dailyRedeemInProgress = true
+            requestDailyMission()
+        }
+    }
+
+    private class func requestDailyMission() {
+        AF.request(V2EXURL + "mission/daily", headers: HTTPHeaders(MOBILE_CLIENT_HEADERS))
+            .responseJiHtml { (response) in
+                guard let jiHtml = response.value else {
+                    print("获取每日任务页面失败")
+                    dailyRedeemInProgress = false
+                    return
                 }
-                
+
+                if isDailyRewardRedeemed(jiHtml) {
+                    dailyRedeemInProgress = false
+                    return
+                }
+
+                guard let once = extractDailyRedeemOnce(jiHtml: jiHtml, data: response.data) else {
+                    print("未找到每日登录奖励领取入口")
+                    dailyRedeemInProgress = false
+                    return
+                }
+
+                redeemDailyReward(once: once)
+            }
+    }
+
+    private class func isDailyRewardRedeemed(_ jiHtml: Ji) -> Bool {
+        if jiHtml.xPath("//*[contains(@class,'fa-ok-sign')]")?.first != nil {
+            return true
+        }
+        if let data = jiHtml.data, let html = String(data: data, encoding: .utf8) {
+            return html.contains("每日登录奖励已领取")
+        }
+        return false
+    }
+
+    private class func extractDailyRedeemOnce(jiHtml: Ji, data: Data?) -> String? {
+        var candidates: [String] = []
+        if let onclick = jiHtml.xPath("//input[starts-with(@value,'领取')]")?.first?["onclick"] {
+            candidates.append(onclick)
+        }
+        if let data = data, let html = String(data: data, encoding: .utf8) {
+            candidates.append(html)
+        }
+
+        guard let regex = try? NSRegularExpression(pattern: "/mission/daily/redeem\\?once=(\\d+)") else {
+            return nil
+        }
+        for candidate in candidates {
+            let nsString = candidate as NSString
+            if let match = regex.firstMatch(in: candidate, options: [], range: NSRange(location: 0, length: nsString.length)),
+               match.numberOfRanges > 1 {
+                return nsString.substring(with: match.range(at: 1))
             }
         }
+        return nil
+    }
+
+    private class func redeemDailyReward(once: String) {
+        var headers = MOBILE_CLIENT_HEADERS
+        headers["Referer"] = V2EXURL + "mission/daily"
+        AF.request(V2EXURL + "mission/daily/redeem?once=" + once, headers: HTTPHeaders(headers))
+            .responseString(encoding: nil) { (_) in
+                AF.request(V2EXURL + "mission/daily", headers: HTTPHeaders(MOBILE_CLIENT_HEADERS))
+                    .responseJiHtml { (response) in
+                        if let jiHtml = response.value, isDailyRewardRedeemed(jiHtml) {
+                            print("每日登录奖励 领取成功")
+                            dispatch_sync_safely_main_queue {
+                                V2Inform("已成功领取每日登录奖励")
+                            }
+                        }
+                        else {
+                            print("每日登录奖励 领取结果确认失败")
+                        }
+                        dailyRedeemInProgress = false
+                    }
+            }
     }
     
 }
